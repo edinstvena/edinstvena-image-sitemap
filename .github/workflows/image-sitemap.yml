@@ -8,6 +8,7 @@ on:
     paths:
       - generate_sitemap.py
       - test_sitemap.py
+      - google3de1cc2f47d79a43.html
       - .github/workflows/image-sitemap.yml
 
 permissions:
@@ -32,6 +33,8 @@ jobs:
           SHOPIFY_CLIENT_ID: ${{ secrets.SHOPIFY_CLIENT_ID }}
           SHOPIFY_CLIENT_SECRET: ${{ secrets.SHOPIFY_CLIENT_SECRET }}
         run: python3 generate_sitemap.py
+      - name: Preserve Google verification file
+        run: cp google3de1cc2f47d79a43.html public/google3de1cc2f47d79a43.html
       - name: Upload sitemap
         uses: actions/upload-pages-artifact@v4
         with:
