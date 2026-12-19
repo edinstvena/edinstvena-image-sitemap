@@ -1,0 +1,43 @@
+import pathlib
+import tempfile
+import unittest
+import xml.etree.ElementTree as ET
+from generate_sitemap import SITE, SM, IM, image_url, select_images, write_sitemap
+
+def product(id, handle, status="ACTIVE", published=True):
+    return {"id": id, "handle": handle, "status": status, "onlineStoreUrl": SITE + "/products/" + handle if published else None}
+
+def media(parent, url, kind="MediaImage", status="READY"):
+    return {"__parentId": parent, "__typename": kind, "status": status, "image": {"url": url}}
+
+class SitemapTests(unittest.TestCase):
+    def test_public_filter_and_all_ready_images(self):
+        a = "https://cdn.shopify.com/s/files/1/0996/5610/6330/files/a.jpg?v=1&width=1000"
+        b = SITE + "/cdn/shop/files/b.png?v=2"
+        rows = [media("p1", a), product("p1", "public"), media("p1", b),
+                media("p1", a), media("p1", b, "Video"),
+                media("p1", b, status="PROCESSING"), product("p2", "hidden"), media("p2", a),
+                product("p3", "draft", "DRAFT"), media("p3", a),
+                product("p4", "unpublished", published=False), media("p4", a)]
+        public = {"public": SITE + "/products/public"}
+        selected = select_images(rows, public)
+        self.assertEqual(selected, {public["public"]: [image_url(a), b]})
+        with tempfile.TemporaryDirectory() as d:
+            output = pathlib.Path(d) / "sitemap.xml"
+            write_sitemap(selected, output)
+            root = ET.parse(output).getroot()
+            self.assertEqual(len(root.findall(f"{{{SM}}}url")), 1)
+            self.assertEqual([x.text for x in root.findall(f"{{{SM}}}url/{{{IM}}}image/{{{IM}}}loc")], [image_url(a), b])
+            self.assertIn(b"&amp;", output.read_bytes())
+    def test_invalid_image_host(self):
+        with self.assertRaises(RuntimeError):
+            image_url("https://example.com/image.jpg")
+    def test_incomplete_catalog_fails(self):
+        with self.assertRaises(RuntimeError):
+            select_images([], {"public": SITE + "/products/public"})
+    def test_cyrillic_handle(self):
+        url = SITE + "/products/%d1%80%d0%be%d0%ba%d0%bb%d1%8f"
+        rows = [product("p1", "рокля"), media("p1", SITE + "/cdn/shop/files/a.jpg")]
+        self.assertIn(url, select_images(rows, {"рокля": url}))
+if __name__ == "__main__":
+    unittest.main()
