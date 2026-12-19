@@ -1,0 +1,51 @@
+name: Shopify Image Sitemap
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 3 * * *'
+  push:
+    branches: [main]
+    paths:
+      - generate_sitemap.py
+      - test_sitemap.py
+      - .github/workflows/image-sitemap.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-sitemap
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Test generator
+        run: python3 -m unittest -v
+      - name: Generate sitemap from Shopify
+        env:
+          SHOPIFY_CLIENT_ID: ${{ secrets.SHOPIFY_CLIENT_ID }}
+          SHOPIFY_CLIENT_SECRET: ${{ secrets.SHOPIFY_CLIENT_SECRET }}
+        run: python3 generate_sitemap.py
+      - name: Upload sitemap
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: public
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publish sitemap
+        id: deployment
+        uses: actions/deploy-pages@v4
