@@ -4,8 +4,10 @@ import datetime as dt
 import json
 import re
 import urllib.parse
+import urllib.request
+import time
 from collections import Counter
-from generate_sitemap import authenticate, graphql, SHOP_PATH
+from generate_sitemap import authenticate, graphql, SHOP_PATH, API_VERSION, NoRedirect
 
 TAG = "edinstvena-engine-image-rename"
 SCOPES = """query { currentAppInstallation { accessScopes { handle } } }"""
@@ -77,7 +79,10 @@ def paginate(call, extract):
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("--apply",action="store_true")
+    parser.add_argument("--test-nine",action="store_true")
     args=parser.parse_args()
+    if args.test_nine:
+        args.apply=True
     host,token=authenticate()
     def g(q,v=None):
         return graphql(host,token,q,v)
@@ -113,17 +118,49 @@ def main():
     print(f"Eligible images: {len(plans)}. Mode: {'APPLY' if args.apply else 'PREVIEW'}")
     if not args.apply:
         return
+    if args.test_nine and (len(plans)!=9 or len({pid for pid,_ in plans})!=1 or sum(bool(eligible(p,now)) for p in products)!=1 or sum(counts.values())!=9):
+        raise RuntimeError("Single draft with exactly nine eligible images required")
     done=0
+    changed=[]
     for pid,plan in plans[:100]:
         latest=g(MEDIA,{"id":pid,"after":None})["product"]
         if not eligible(latest,now):
+            if args.test_nine:
+                raise RuntimeError("Draft state changed")
+            continue
+        current=next((m for m in latest["media"]["nodes"] if m.get("id")==plan["id"]),None)
+        if not current or candidate(latest,current,1) is None:
+            if args.test_nine:
+                raise RuntimeError("Image state changed")
             continue
         # The API's fileUpdate only updates filename; never touch ALT, product links or binary data.
-        result=g(RENAME,{"files":[plan]})["fileUpdate"]
+        # Do not retry a mutation after an uncertain network response.
+        req=urllib.request.Request(f"https://{host}/admin/api/{API_VERSION}/graphql.json",data=json.dumps({"query":RENAME,"variables":{"files":[plan]}}).encode(),headers={"Content-Type":"application/json","X-Shopify-Access-Token":token})
+        with urllib.request.build_opener(NoRedirect()).open(req,timeout=90) as response:
+            payload=json.load(response)
+        if payload.get("errors"):
+            raise RuntimeError("Shopify rejected image update")
+        result=payload["data"]["fileUpdate"]
         if result["userErrors"] or not result["files"]:
             raise RuntimeError("Shopify rejected a filename change; stop without retry")
         done+=1
+        changed.append((pid,plan))
+        print(f"Accepted image updates: {done}",flush=True)
     print(f"Renamed: {done}")
+    if args.test_nine:
+        verified=0
+        for attempt in range(6):
+            latest=g(MEDIA,{"id":changed[0][0],"after":None})["product"]
+            if not latest or latest["status"]!="DRAFT":
+                raise RuntimeError("Draft changed during verification")
+            actual={m.get("id"):urllib.parse.unquote(urllib.parse.urlsplit((m.get("image") or {}).get("url","")).path.rsplit("/",1)[-1]) for m in latest["media"]["nodes"]}
+            verified=sum(actual.get(plan["id"])==plan["filename"] for _,plan in changed)
+            if verified==9:
+                break
+            time.sleep(5)
+        print(f"Verified filenames: {verified}/9")
+        if verified!=9:
+            raise RuntimeError("Not all filenames verified")
 if __name__=="__main__":
     try:
         main()
