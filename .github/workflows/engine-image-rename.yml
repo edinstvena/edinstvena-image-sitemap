@@ -27,12 +27,8 @@ jobs:
           SHOPIFY_CLIENT_SECRET: ${{ secrets.SHOPIFY_CLIENT_SECRET }}
           ENABLE_RENAME: ${{ vars.ENABLE_ENGINE_IMAGE_RENAME }}
           EVENT_NAME: ${{ github.event_name }}
-          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
-          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
-          if [ "$EVENT_NAME" = "push" ] && [ "$COMMIT_MESSAGE" = "Test approved nine images once" ] && [ "$RUN_ATTEMPT" = "1" ]; then
-            python3 rename_engine_images.py --test-nine
-          elif [ "$ENABLE_RENAME" = "true" ] && [ "$EVENT_NAME" != "push" ]; then
+          if [ "$ENABLE_RENAME" = "true" ] && [ "$EVENT_NAME" != "push" ]; then
             python3 rename_engine_images.py --apply
           else
             python3 rename_engine_images.py
