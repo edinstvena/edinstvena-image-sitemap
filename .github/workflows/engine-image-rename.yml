@@ -1,0 +1,35 @@
+name: Product Engine Image Names
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - rename_engine_images.py
+      - .github/workflows/engine-image-rename.yml
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+permissions:
+  contents: read
+concurrency:
+  group: engine-image-rename
+  cancel-in-progress: false
+jobs:
+  rename:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check access and plan image names
+        env:
+          SHOPIFY_CLIENT_ID: ${{ secrets.SHOPIFY_CLIENT_ID }}
+          SHOPIFY_CLIENT_SECRET: ${{ secrets.SHOPIFY_CLIENT_SECRET }}
+          ENABLE_RENAME: ${{ vars.ENABLE_ENGINE_IMAGE_RENAME }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "$ENABLE_RENAME" = "true" ] && [ "$EVENT_NAME" != "push" ]; then
+            python3 rename_engine_images.py --apply
+          else
+            python3 rename_engine_images.py
+          fi
