@@ -55,11 +55,12 @@ def candidate(p, m, position, reasons=None):
     if not mid.isdigit():
         return skip("invalid_id")
     base=p["handle"][:150].rstrip("-")
-    if re.fullmatch(re.escape(base)+r"-\d{2,}-"+mid+r"\."+re.escape(match[2]),name,re.I):
+    if re.search(r"-\d{2,}-"+mid+r"\."+re.escape(match[2])+r"$",name,re.I):
         return skip("already_renamed")
-    # Avoid touching manually renamed or unrelated files. Supplier source filenames include LC/PL codes.
-    if not re.match(r"^(?:LC|PL)\d",name,re.I):
-        return skip("not_supplier_filename")
+    # Imported filenames need not start with the supplier SKU. Only recently created
+    # files on explicitly tagged drafts pass the other guards above.
+    if when(m["createdAt"]) > when(p["createdAt"])+dt.timedelta(hours=2):
+        return skip("not_created_with_import")
     return {"id":m["id"],"filename":f"{base}-{position:02d}-{mid}.{match[2]}"}
 
 def paginate(call, extract):
