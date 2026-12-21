@@ -10,7 +10,7 @@ from generate_sitemap import authenticate, graphql, SHOP_PATH
 TAG = "edinstvena-engine-image-rename"
 SCOPES = """query { currentAppInstallation { accessScopes { handle } } }"""
 LIST = """query($after: String) {
- products(first: 25, after: $after, query: "status:draft AND tag:edinstvena-engine-image-rename") {
+ products(first: 25, after: $after, query: "status:draft") {
   pageInfo { hasNextPage endCursor }
   nodes { id handle status tags createdAt }
  }
@@ -34,28 +34,32 @@ def eligible(p, now):
             and dt.timedelta(0)<=now-when(p["createdAt"])<=dt.timedelta(days=7)
             and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*",p["handle"]))
 
-def candidate(p, m, position):
+def candidate(p, m, position, reasons=None):
+    def skip(reason):
+        if reasons is not None:
+            reasons[reason]+=1
+        return None
     if m.get("__typename")!="MediaImage" or m.get("fileStatus")!="READY" or not m.get("image"):
-        return None
+        return skip("not_ready_or_not_image")
     if when(m["createdAt"]) < when(p["createdAt"])-dt.timedelta(minutes=2):
-        return None
+        return skip("older_than_product")
     u=urllib.parse.urlsplit(m["image"]["url"])
     if u.scheme!="https" or u.hostname!="cdn.shopify.com" or not u.path.startswith(SHOP_PATH):
-        return None
+        return skip("unrecognized_cdn")
     name=urllib.parse.unquote(u.path.rsplit("/",1)[-1])
     match=re.fullmatch(r"(.+)\.(jpe?g|png|webp|gif|avif)",name,re.I)
     if not match:
-        return None
+        return skip("unrecognized_extension")
     # ID suffix gives unique stable naming even if product is reordered; skip already renamed.
     mid=m["id"].rsplit("/",1)[-1]
     if not mid.isdigit():
-        return None
+        return skip("invalid_id")
     base=p["handle"][:150].rstrip("-")
     if re.fullmatch(re.escape(base)+r"-\d{2,}-"+mid+r"\."+re.escape(match[2]),name,re.I):
-        return None
+        return skip("already_renamed")
     # Avoid touching manually renamed or unrelated files. Supplier source filenames include LC/PL codes.
     if not re.match(r"^(?:LC|PL)\d",name,re.I):
-        return None
+        return skip("not_supplier_filename")
     return {"id":m["id"],"filename":f"{base}-{position:02d}-{mid}.{match[2]}"}
 
 def paginate(call, extract):
@@ -83,7 +87,10 @@ def main():
         raise RuntimeError("Enable write_files before using apply mode")
     now=dt.datetime.now(dt.timezone.utc)
     products=list(paginate(lambda a:g(LIST,{"after":a}),lambda d:d["products"]))
-    plans=[]; counts=Counter()
+    plans=[]; counts=Counter(); reasons=Counter()
+    print(f"Draft products: {len(products)}")
+    print(f"Tagged drafts: {sum(TAG in p['tags'] for p in products)}")
+    print(f"Eligible tagged drafts: {sum(bool(eligible(p,now)) for p in products)}")
     for p in products:
         if not eligible(p,now):
             continue
@@ -95,10 +102,13 @@ def main():
         for position,m in enumerate(paginate(page,lambda d:d["media"]),1):
             if m.get("id"):
                 counts[m["id"]]+=1
-            plan=candidate(p,m,position)
+            plan=candidate(p,m,position,reasons)
             if plan:
                 plans.append((p["id"],plan))
     plans=[(pid,plan) for pid,plan in plans if counts[plan["id"]]==1]
+    print(f"Media checked: {sum(counts.values())}")
+    for key,count in sorted(reasons.items()):
+        print(f"Skipped {key}: {count}")
     print(f"Eligible images: {len(plans)}. Mode: {'APPLY' if args.apply else 'PREVIEW'}")
     if not args.apply:
         return
