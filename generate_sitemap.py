@@ -16,6 +16,8 @@ API_VERSION = "2026-10"
 SM = "http://www.sitemaps.org/schemas/sitemap/0.9"
 IM = "http://www.google.com/schemas/sitemap-image/1.1"
 OUT = pathlib.Path("public/image-sitemap.xml")
+PAGES_BASE = "https://edinstvena.github.io/edinstvena-image-sitemap/"
+PAGE_SIZE = 1000
 SHOP_PATH = "/s/files/1/0996/5610/6330/"
 ET.register_namespace("", SM)
 ET.register_namespace("image", IM)
@@ -202,6 +204,32 @@ def write_sitemap(products, output):
     ET.parse(output)
     print(f"Validated XML: {len(products)} product URLs, {sum(map(len, products.values()))} images, {len(content)} bytes")
 
+def write_sitemap_index(products, output, page_size=PAGE_SIZE):
+    if not products or not 1 <= page_size <= PAGE_SIZE:
+        raise RuntimeError("Invalid sitemap index size or empty catalog")
+    ordered = sorted(products.items())
+    root = ET.Element(f"{{{SM}}}sitemapindex")
+    children = set()
+    for start in range(0, len(ordered), page_size):
+        number = start // page_size + 1
+        child = output.with_name(f"{output.stem}-{number:04d}.xml")
+        write_sitemap(dict(ordered[start:start + page_size]), child)
+        children.add(child)
+        entry = ET.SubElement(root, f"{{{SM}}}sitemap")
+        ET.SubElement(entry, f"{{{SM}}}loc").text = PAGES_BASE + child.name
+    if len(children) > 50000:
+        raise RuntimeError("Sitemap index exceeds 50,000 entries")
+    ET.indent(root, space="  ")
+    content = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+    if len(content) > 50 * 1024 * 1024:
+        raise RuntimeError("Sitemap index exceeds 50 MiB")
+    output.write_bytes(content)
+    ET.parse(output)
+    for old in output.parent.glob(output.stem + "-[0-9][0-9][0-9][0-9].xml"):
+        if old not in children:
+            old.unlink()
+    print(f"Validated sitemap index: {len(children)} child files, {len(products)} product URLs, {sum(map(len, products.values()))} images")
+
 def verify_image_samples(products):
     urls = list(dict.fromkeys(image for images in products.values() for image in images))
     samples = [urls[i] for i in sorted({0, len(urls)//4, len(urls)//2, 3*len(urls)//4, len(urls)-1})]
@@ -217,7 +245,7 @@ def main():
     host, token = authenticate()
     products = select_images(bulk_export(host, token), public)
     verify_image_samples(products)
-    write_sitemap(products, OUT)
+    write_sitemap_index(products, OUT)
 
 if __name__ == "__main__":
     try:
