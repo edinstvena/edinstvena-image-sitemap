@@ -2,7 +2,7 @@ import pathlib
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
-from generate_sitemap import SITE, SM, IM, image_url, select_images, write_sitemap
+from generate_sitemap import SITE, SM, IM, image_url, select_images, write_sitemap, write_sitemap_index, PAGES_BASE
 
 def product(id, handle, status="ACTIVE", published=True):
     return {"id": id, "handle": handle, "status": status, "onlineStoreUrl": SITE + "/products/" + handle if published else None}
@@ -39,5 +39,39 @@ class SitemapTests(unittest.TestCase):
         url = SITE + "/products/%d1%80%d0%be%d0%ba%d0%bb%d1%8f"
         rows = [product("p1", "рокля"), media("p1", SITE + "/cdn/shop/files/a.jpg")]
         self.assertIn(url, select_images(rows, {"рокля": url}))
+    def test_index_preserves_all_products_and_images(self):
+        products = {SITE + f"/products/product-{i:04d}": [
+            SITE + f"/cdn/shop/files/{i}.jpg?v=1&width=1000",
+            SITE + f"/cdn/shop/files/{i}-2.jpg"] for i in range(2001)}
+        with tempfile.TemporaryDirectory() as d:
+            output = pathlib.Path(d) / "image-sitemap.xml"
+            stale = output.with_name("image-sitemap-9999.xml")
+            stale.write_text("stale")
+            write_sitemap_index(products, output)
+            root = ET.parse(output).getroot()
+            self.assertEqual(root.tag, f"{{{SM}}}sitemapindex")
+            links = [x.text for x in root.findall(f"{{{SM}}}sitemap/{{{SM}}}loc")]
+            self.assertEqual(links, [PAGES_BASE + f"image-sitemap-{i:04d}.xml" for i in range(1, 4)])
+            restored = {}
+            sizes = []
+            for link in links:
+                child = ET.parse(output.parent / link.rsplit("/", 1)[-1]).getroot()
+                entries = child.findall(f"{{{SM}}}url")
+                sizes.append(len(entries))
+                for entry in entries:
+                    loc = entry.find(f"{{{SM}}}loc").text
+                    self.assertNotIn(loc, restored)
+                    restored[loc] = [x.text for x in entry.findall(f"{{{IM}}}image/{{{IM}}}loc")]
+            self.assertEqual(sizes, [1000, 1000, 1])
+            self.assertEqual(restored, products)
+            self.assertFalse(stale.exists())
+    def test_index_rejects_empty_or_invalid_size(self):
+        with tempfile.TemporaryDirectory() as d:
+            output = pathlib.Path(d) / "image-sitemap.xml"
+            with self.assertRaises(RuntimeError):
+                write_sitemap_index({}, output)
+            with self.assertRaises(RuntimeError):
+                write_sitemap_index({"example": ["image"]}, output, 1001)
+            self.assertFalse(output.exists())
 if __name__ == "__main__":
     unittest.main()
