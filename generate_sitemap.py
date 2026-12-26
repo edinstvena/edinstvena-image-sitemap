@@ -16,7 +16,7 @@ API_VERSION = "2026-10"
 SM = "http://www.sitemaps.org/schemas/sitemap/0.9"
 IM = "http://www.google.com/schemas/sitemap-image/1.1"
 OUT = pathlib.Path("public/image-sitemap.xml")
-PAGES_BASE = "https://edinstvena.github.io/edinstvena-image-sitemap/"
+PAGES_BASE = "https://sitemap.edinstvena.bg/"
 PAGE_SIZE = 1000
 SHOP_PATH = "/s/files/1/0996/5610/6330/"
 ET.register_namespace("", SM)
