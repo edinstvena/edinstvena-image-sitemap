@@ -1,5 +1,6 @@
 """Generate a public image sitemap from Shopify, without modifying Shopify."""
 import collections
+import datetime as dt
 import json
 import os
 import pathlib
@@ -16,6 +17,8 @@ API_VERSION = "2026-10"
 SM = "http://www.sitemaps.org/schemas/sitemap/0.9"
 IM = "http://www.google.com/schemas/sitemap-image/1.1"
 OUT = pathlib.Path("public/image-sitemap.xml")
+NEW_OUT = pathlib.Path("public/new-products-sitemap.xml")
+NEW_WINDOW_DAYS = 30
 PAGES_BASE = "https://sitemap.edinstvena.bg/"
 PAGE_SIZE = 1000
 SHOP_PATH = "/s/files/1/0996/5610/6330/"
@@ -103,7 +106,7 @@ BULK_QUERY = """
 {
   products {
     edges { node {
-      id handle status onlineStoreUrl
+      id handle status onlineStoreUrl publishedAt
       media { edges { node {
         id
         __typename
@@ -185,6 +188,25 @@ def select_images(records, public):
     print(f"Matched active published products: {matched}; with images: {len(final)}; without ready images: {matched-len(final)}")
     return final
 
+def select_recent_products(records, public, now=None):
+    """Only recently published, currently public Bulgarian product URLs.
+    A stock or metadata update does not make an older product new.
+    """
+    now = now or dt.datetime.now(dt.timezone.utc)
+    cutoff = now - dt.timedelta(days=NEW_WINDOW_DAYS)
+    final = {}
+    for row in records:
+        if row.get("__parentId") or row.get("status") != "ACTIVE" or not row.get("onlineStoreUrl"):
+            continue
+        handle = urllib.parse.unquote(row.get("handle") or "")
+        if handle not in public or not row.get("publishedAt"):
+            continue
+        published = dt.datetime.fromisoformat(row["publishedAt"].replace("Z", "+00:00"))
+        if cutoff <= published <= now:
+            final[public[handle]] = []
+    print(f"New products published in last {NEW_WINDOW_DAYS} days: {len(final)}")
+    return final
+
 def write_sitemap(products, output):
     if len(products) > 50000:
         raise RuntimeError("Sitemap exceeds 50,000 URLs; split before publishing")
@@ -243,9 +265,13 @@ def verify_image_samples(products):
 def main():
     public = public_products()
     host, token = authenticate()
-    products = select_images(bulk_export(host, token), public)
+    records = list(bulk_export(host, token))
+    products = select_images(records, public)
+    recent = select_recent_products(records, public)
     verify_image_samples(products)
     write_sitemap_index(products, OUT)
+    # Omit lastmod: Shopify updatedAt can reflect inventory-only changes.
+    write_sitemap(recent, NEW_OUT)
 
 if __name__ == "__main__":
     try:

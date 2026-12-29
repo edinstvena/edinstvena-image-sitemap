@@ -1,8 +1,9 @@
 import pathlib
+import datetime as dt
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
-from generate_sitemap import SITE, SM, IM, image_url, select_images, write_sitemap, write_sitemap_index, PAGES_BASE
+from generate_sitemap import SITE, SM, IM, image_url, select_images, write_sitemap, write_sitemap_index, PAGES_BASE, select_recent_products
 
 def product(id, handle, status="ACTIVE", published=True):
     return {"id": id, "handle": handle, "status": status, "onlineStoreUrl": SITE + "/products/" + handle if published else None}
@@ -29,6 +30,31 @@ class SitemapTests(unittest.TestCase):
             self.assertEqual(len(root.findall(f"{{{SM}}}url")), 1)
             self.assertEqual([x.text for x in root.findall(f"{{{SM}}}url/{{{IM}}}image/{{{IM}}}loc")], [image_url(a), b])
             self.assertIn(b"&amp;", output.read_bytes())
+    def test_new_products_filter_and_xml(self):
+        now = dt.datetime(2026, 12, 29, 12, tzinfo=dt.timezone.utc)
+        public = {h: SITE + "/products/" + h for h in
+                  ("new", "old", "boundary", "draft", "unpublished", "future", "missing")}
+        rows = [
+            dict(product("p1", "new"), publishedAt="2026-12-28T12:00:00Z"),
+            dict(product("p2", "old"), publishedAt="2026-11-01T12:00:00Z", updatedAt="2026-12-29T11:00:00Z"),
+            dict(product("p3", "boundary"), publishedAt="2026-11-29T12:00:00Z"),
+            dict(product("p4", "draft", "DRAFT"), publishedAt="2026-12-28T12:00:00Z"),
+            dict(product("p5", "unpublished", published=False), publishedAt="2026-12-28T12:00:00Z"),
+            dict(product("p6", "future"), publishedAt="2026-12-30T12:00:00Z"),
+            product("p7", "missing"),
+            dict(product("p8", "hidden"), publishedAt="2026-12-28T12:00:00Z"),
+            media("p1", SITE + "/cdn/shop/files/a.jpg"),
+        ]
+        selected = select_recent_products(rows, public, now)
+        self.assertEqual(selected, {public["new"]: [], public["boundary"]: []})
+        with tempfile.TemporaryDirectory() as d:
+            output = pathlib.Path(d) / "new-products-sitemap.xml"
+            write_sitemap(selected, output)
+            root = ET.parse(output).getroot()
+            self.assertEqual(root.tag, f"{{{SM}}}urlset")
+            self.assertEqual({x.text for x in root.findall(f"{{{SM}}}url/{{{SM}}}loc")}, set(selected))
+            self.assertFalse(root.findall(f"{{{SM}}}url/{{{SM}}}lastmod"))
+            self.assertFalse(root.findall(f"{{{SM}}}url/{{{IM}}}image"))
     def test_invalid_image_host(self):
         with self.assertRaises(RuntimeError):
             image_url("https://example.com/image.jpg")
