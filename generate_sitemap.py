@@ -1,6 +1,7 @@
 """Generate a public image sitemap from Shopify, without modifying Shopify."""
 import collections
 import datetime as dt
+from html.parser import HTMLParser
 import json
 import os
 import pathlib
@@ -107,6 +108,7 @@ BULK_QUERY = """
   products {
     edges { node {
       id handle status onlineStoreUrl publishedAt
+      seoHidden: metafield(namespace: "seo", key: "hidden") { value }
       media { edges { node {
         id
         __typename
@@ -188,23 +190,76 @@ def select_images(records, public):
     print(f"Matched active published products: {matched}; with images: {len(final)}; without ready images: {matched-len(final)}")
     return final
 
-def select_recent_products(records, public, now=None):
+class ProductHead(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.canonicals = []
+        self.noindex = False
+        self.closed = False
+
+    def handle_starttag(self, tag, attrs):
+        if self.closed:
+            return
+        a = dict(attrs)
+        if tag == "link" and "canonical" in (a.get("rel") or "").lower().split():
+            self.canonicals.append(a.get("href") or "")
+        if tag == "meta" and (a.get("name") or "").lower() in ("robots", "googlebot"):
+            value = (a.get("content") or "").lower()
+            self.noindex |= "noindex" in value or "none" in value
+
+    def handle_endtag(self, tag):
+        if tag == "head":
+            self.closed = True
+
+def verify_live_product(url):
+    """Safely include a published product before Shopify's sitemap catches up."""
+    try:
+        # No redirections; a canonical product must answer directly.
+        with request(url, private=True) as response:
+            if response.status != 200 or "text/html" not in response.headers.get("Content-Type", "").lower():
+                return False
+            robots = response.headers.get("X-Robots-Tag", "").lower()
+            if "noindex" in robots or "none" in robots:
+                return False
+            parser = ProductHead()
+            parser.feed(response.read(2 * 1024 * 1024).decode("utf-8", errors="replace"))
+        return (parser.closed and not parser.noindex and
+                len(parser.canonicals) == 1 and
+                urllib.parse.unquote(parser.canonicals[0]) == urllib.parse.unquote(url))
+    except (RuntimeError, ValueError, OSError):
+        return False
+
+def select_recent_products(records, public, now=None, verify_missing=None):
     """Only recently published, currently public Bulgarian product URLs.
     A stock or metadata update does not make an older product new.
     """
     now = now or dt.datetime.now(dt.timezone.utc)
     cutoff = now - dt.timedelta(days=NEW_WINDOW_DAYS)
     final = {}
+    fallback_count = 0
+    excluded_count = 0
     for row in records:
         if row.get("__parentId") or row.get("status") != "ACTIVE" or not row.get("onlineStoreUrl"):
             continue
+        if str((row.get("seoHidden") or {}).get("value", "")).lower() in ("1", "true"):
+            continue
         handle = urllib.parse.unquote(row.get("handle") or "")
-        if handle not in public or not row.get("publishedAt"):
+        if not handle or "/" in handle or not row.get("publishedAt"):
             continue
         published = dt.datetime.fromisoformat(row["publishedAt"].replace("Z", "+00:00"))
-        if cutoff <= published <= now:
+        if not cutoff <= published <= now:
+            continue
+        if handle in public:
             final[public[handle]] = []
+        elif verify_missing:
+            candidate = SITE + "/products/" + urllib.parse.quote(handle, safe="-._~")
+            if urllib.parse.unquote(row["onlineStoreUrl"]) == urllib.parse.unquote(candidate) and verify_missing(candidate):
+                final[candidate] = []
+                fallback_count += 1
+            else:
+                excluded_count += 1
     print(f"New products published in last {NEW_WINDOW_DAYS} days: {len(final)}")
+    print(f"New verified live URLs not yet in Shopify sitemap: {fallback_count}; not verified: {excluded_count}")
     return final
 
 def write_sitemap(products, output):
@@ -267,7 +322,7 @@ def main():
     host, token = authenticate()
     records = list(bulk_export(host, token))
     products = select_images(records, public)
-    recent = select_recent_products(records, public)
+    recent = select_recent_products(records, public, verify_missing=verify_live_product)
     verify_image_samples(products)
     write_sitemap_index(products, OUT)
     # Omit lastmod: Shopify updatedAt can reflect inventory-only changes.

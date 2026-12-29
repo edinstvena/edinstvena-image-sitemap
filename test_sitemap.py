@@ -3,7 +3,7 @@ import datetime as dt
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
-from generate_sitemap import SITE, SM, IM, image_url, select_images, write_sitemap, write_sitemap_index, PAGES_BASE, select_recent_products
+from generate_sitemap import SITE, SM, IM, image_url, select_images, write_sitemap, write_sitemap_index, PAGES_BASE, select_recent_products, ProductHead
 
 def product(id, handle, status="ACTIVE", published=True):
     return {"id": id, "handle": handle, "status": status, "onlineStoreUrl": SITE + "/products/" + handle if published else None}
@@ -55,6 +55,20 @@ class SitemapTests(unittest.TestCase):
             self.assertEqual({x.text for x in root.findall(f"{{{SM}}}url/{{{SM}}}loc")}, set(selected))
             self.assertFalse(root.findall(f"{{{SM}}}url/{{{SM}}}lastmod"))
             self.assertFalse(root.findall(f"{{{SM}}}url/{{{IM}}}image"))
+    def test_new_products_missing_from_native_sitemap(self):
+        now = dt.datetime(2026, 12, 29, 12, tzinfo=dt.timezone.utc)
+        rows = [dict(product("p1", "new"), publishedAt="2026-12-28T12:00:00Z"),
+                dict(product("p2", "hidden"), publishedAt="2026-12-28T12:00:00Z", seoHidden={"value": "1"}),
+                dict(product("p3", "bad"), publishedAt="2026-12-28T12:00:00Z"),
+                dict(product("p4", "wrong"), publishedAt="2026-12-28T12:00:00Z", onlineStoreUrl="https://example.com/products/wrong")]
+        expected = SITE + "/products/new"
+        self.assertEqual(select_recent_products(rows, {}, now, lambda url: url == expected), {expected: []})
+    def test_product_head(self):
+        parser = ProductHead()
+        parser.feed('<head><link rel="canonical" href="https://edinstvena.bg/products/test"><meta name="googlebot" content="noindex"></head>')
+        self.assertTrue(parser.closed)
+        self.assertTrue(parser.noindex)
+        self.assertEqual(parser.canonicals, [SITE + "/products/test"])
     def test_invalid_image_host(self):
         with self.assertRaises(RuntimeError):
             image_url("https://example.com/image.jpg")
